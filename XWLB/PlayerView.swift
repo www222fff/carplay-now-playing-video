@@ -22,13 +22,10 @@ struct PlayerView: View {
                     playButton
                     blackScreenButton
                 } else {
-                    safety
+                    if PlayerModel.motionCheck || PlayerModel.askParked { safety }
                     progress
                     controls
                     options
-                    Text("推送 \(player.sentFPS) fps · iOS 取走 \(player.takenFPS) fps\(NowPlayingPush.isAvailable ? "" : " · 快速推送不可用")")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
                 }
             }
             .padding()
@@ -55,19 +52,18 @@ struct PlayerView: View {
         let moving = player.gate.isMoving(now: player.now)
         let canConfirm = player.gate.canConfirm(now: player.now)
         return VStack(spacing: 8) {
-            if player.gate.allowsVideo {
-                Text(player.videoStalled ? "暂时取不到视频帧，声音继续" : "正在显示画面（检测到行驶会自动停止）")
-                    .font(.subheadline)
-            } else {
+            if !player.gate.allowsVideo {
                 Text(moving ? "检测到车辆行驶，仅播放声音"
                      : canConfirm ? "当前仅播放声音" : "刚检测到行驶，正在确认是否停稳")
                     .font(.subheadline)
-                Button(canConfirm ? "我已停车，显示画面" : "停稳 5 秒后可显示画面") { player.confirmParked() }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .disabled(!canConfirm)
+                if PlayerModel.askParked {
+                    Button(canConfirm ? "我已停车，显示画面" : "停稳 5 秒后可显示画面") { player.confirmParked() }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .disabled(!canConfirm)
+                }
             }
-            if !player.gate.hasFreshSpeed(now: player.now) {
+            if PlayerModel.motionCheck, !player.gate.hasFreshSpeed(now: player.now) {
                 Text(player.locationAuthorized
                      ? "⚠️ 暂时没有速度数据，无法自动检测行驶。仅在停车时观看。"
                      : "⚠️ 未授权定位，无法自动检测行驶。仅在停车时观看。")

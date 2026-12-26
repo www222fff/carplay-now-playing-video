@@ -129,6 +129,27 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(VideoFrames.scale(width: 640, height: 360, zoom: 0.5), (600.0 / 640 + 600.0 / 360) / 2, accuracy: 1e-6)
     }
 
+    func testStillCoverFollowsZoom() throws {
+        let thumbnail = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 90)).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 160, height: 90))
+        }
+        // 左上角：完整画面时是黑边，铺满时是图
+        func cornerRed(_ zoom: Double) throws -> UInt8 {
+            let cover = VideoFrames.still(thumbnail: thumbnail, caption: "", zoom: zoom)
+            let attachment = XCTAttachment(image: cover)
+            attachment.lifetime = .keepAlways
+            add(attachment)
+            var pixel = [UInt8](repeating: 0, count: 4)
+            let context = try XCTUnwrap(CGContext(data: &pixel, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                                  space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+            context.draw(try XCTUnwrap(cover.cgImage?.cropping(to: CGRect(x: 5, y: 5, width: 1, height: 1))), in: CGRect(x: 0, y: 0, width: 1, height: 1))
+            return pixel[0]
+        }
+        XCTAssertLessThan(try cornerRed(0), 30)
+        XCTAssertGreaterThan(try cornerRed(1), 200)
+    }
+
     func testDimmerRestoresOriginal() {
         var dimmer = BrightnessDimmer()
         XCTAssertNil(dimmer.restore())
@@ -193,6 +214,16 @@ final class LiveAndColumnTests: XCTestCase {
         model.pause()
         model.confirmParked()
         XCTAssertFalse(model.gate.allowsVideo)
+    }
+
+    @MainActor
+    func testEpisodeShowsPictureDirectlyButLiveDoesNot() {
+        let model = PlayerModel()
+        model.play(Episode(guid: "test", title: "《新闻联播》 20261225 19:00", time: nil, length: nil, image: nil))
+        XCTAssertEqual(model.gate.allowsVideo, !PlayerModel.askParked)
+        model.play(.live)
+        XCTAssertFalse(model.gate.allowsVideo)
+        model.pause()
     }
 
     func testRetryDelays() {

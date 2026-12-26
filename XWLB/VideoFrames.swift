@@ -60,8 +60,8 @@ final class VideoFrames {
         return UIImage(cgImage: cg)
     }
 
-    /// 静态封面：节目缩略图（完整放入黑色方块），没有缩略图时只写节目名
-    static func still(thumbnail: UIImage?, title: String = "新闻联播", caption: String) -> UIImage {
+    /// 静态封面：节目缩略图（按 zoom 缩放，和视频画面一致），没有缩略图时只写节目名
+    static func still(thumbnail: UIImage?, title: String = "新闻联播", caption: String, zoom: Double = 0) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
         format.opaque = true
@@ -71,15 +71,20 @@ final class VideoFrames {
             context.fill(CGRect(origin: .zero, size: size))
             let style = NSMutableParagraphStyle()
             style.alignment = .center
+            // 铺满时文字压在图上，加阴影保证看得清
+            let shadow = NSShadow()
+            shadow.shadowColor = UIColor.black
+            shadow.shadowBlurRadius = 8
             func text(_ string: String, _ y: CGFloat, _ points: CGFloat) {
                 (string as NSString).draw(in: CGRect(x: 0, y: y, width: side, height: points * 1.5), withAttributes: [
                     .font: UIFont.boldSystemFont(ofSize: points),
                     .foregroundColor: UIColor.white,
                     .paragraphStyle: style,
+                    .shadow: shadow,
                 ])
             }
             if let thumbnail, thumbnail.size.width > 0, thumbnail.size.height > 0 {
-                let scale = min(side / thumbnail.size.width, side / thumbnail.size.height)
+                let scale = scale(width: thumbnail.size.width, height: thumbnail.size.height, zoom: zoom)
                 let fitted = CGSize(width: thumbnail.size.width * scale, height: thumbnail.size.height * scale)
                 thumbnail.draw(in: CGRect(x: (side - fitted.width) / 2, y: (side - fitted.height) / 2,
                                           width: fitted.width, height: fitted.height))
@@ -87,7 +92,8 @@ final class VideoFrames {
                 text(title, 250, 72)
             }
             text(caption, 520, 36)
-            text("仅声音", 40, 36)
+            // 车机上看到这行字，说明画面还没出来或暂时取不到帧；直播没有 caption，也没有画面
+            text(caption.isEmpty ? "仅声音" : PlayerModel.askParked ? "仅声音 · 在手机点“显示画面”" : "画面加载中…", 40, 34)
         }
     }
 }

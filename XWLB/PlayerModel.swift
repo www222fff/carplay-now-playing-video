@@ -46,7 +46,13 @@ final class PlayerModel: ObservableObject {
     @Published var zoom: Double = PlayerModel.savedZoom() {
         didSet {
             UserDefaults.standard.set(zoom, forKey: "zoom")
-            if zoom != oldValue { rerender() }
+            guard zoom != oldValue else { return }
+            rerender()
+            // 静态封面也跟着缩放
+            if current != nil {
+                setStill(thumbnail: thumbnail)
+                if !gate.allowsVideo || videoStalled { publish() }
+            }
         }
     }
 
@@ -59,6 +65,7 @@ final class PlayerModel: ObservableObject {
     private var timer: DispatchSourceTimer?
     private var still = VideoFrames.still(thumbnail: nil, caption: "")
     private var stillArtwork: MPMediaItemArtwork?
+    private var thumbnail: UIImage?
     private var lastFrame: UIImage?
     private var lastFrameAt = Date.distantPast
     private var lastPreview = Date.distantPast
@@ -167,6 +174,7 @@ final class PlayerModel: ObservableObject {
         wantsPlay = true
         elapsed = 0
         duration = episode.seconds ?? 0
+        showPictureIfDirect()
         setStill(thumbnail: nil)
         speed.start()
         activateSession()
@@ -203,6 +211,7 @@ final class PlayerModel: ObservableObject {
 
     private func open(_ url: URL, at position: Double) {
         logger.notice("open \(url.absoluteString, privacy: .public)")
+        CarLog.write("open \(current?.title ?? "")")
         let item = AVPlayerItem(url: url)
         itemStatus = item.observe(\.status) { [weak self] item, _ in
             DispatchQueue.main.async { self?.statusChanged(of: item) }
@@ -235,6 +244,7 @@ final class PlayerModel: ObservableObject {
 
     private func fail(_ message: String) {
         logger.error("play failed: \(message, privacy: .public)")
+        CarLog.write("play failed: \(message)")
         stopRetrying()
         isLoading = false
         wantsPlay = false
@@ -306,6 +316,17 @@ final class PlayerModel: ObservableObject {
 
     // MARK: - 停车确认与速度
 
+    /// 临时关闭行驶检测（上车排查没有画面的问题）。改回 true 就恢复
+    static let motionCheck = false
+    /// false：点节目就直接出画面，不用先点“我已停车”
+    static let askParked = false
+
+    // 不需要手动确认时自动放行；行驶检测打开的情况下，行驶中仍会被 gate 拒绝，停稳后自动恢复
+    private func showPictureIfDirect() {
+        guard !Self.askParked, !isLive, current != nil, !gate.allowsVideo else { return }
+        confirmParked()
+    }
+
     func confirmParked() {
         // 直播没有画面，永远不进入出画面状态
         guard !isLive else {
@@ -314,6 +335,7 @@ final class PlayerModel: ObservableObject {
         }
         now = Date()
         let ok = gate.confirmParked(now: now)
+        CarLog.write("confirm parked: \(ok)")
         logger.notice("confirm parked: \(ok ? "accepted" : "refused (moving)", privacy: .public)")
         lastFrameAt = now
     }
@@ -327,6 +349,7 @@ final class PlayerModel: ObservableObject {
         #if DEBUG
         logger.notice("speed \(value, format: .fixed(precision: 2), privacy: .public) accuracy \(accuracy, format: .fixed(precision: 2), privacy: .public)")
         #endif
+        guard Self.motionCheck else { return }
         let wasAllowed = gate.allowsVideo
         gate.update(speed: value, accuracy: accuracy, at: time)
         if wasAllowed, !gate.allowsVideo {
@@ -458,9 +481,10 @@ final class PlayerModel: ObservableObject {
     }
 
     private func setStill(thumbnail: UIImage?) {
+        self.thumbnail = thumbnail
         // 直播是纯文字卡片：大字就是节目名，下面不再重复
         let image = VideoFrames.still(thumbnail: thumbnail, title: nowPlayingTitle,
-                                      caption: isLive ? "" : current?.label ?? "")
+                                      caption: isLive ? "" : current?.label ?? "", zoom: zoom)
         still = image
         stillArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
         if !gate.allowsVideo || videoStalled || lastFrame == nil { preview = image }
@@ -538,6 +562,7 @@ final class PlayerModel: ObservableObject {
         let span = date.timeIntervalSince(lastSecond)
         lastSecond = date
         now = date
+        showPictureIfDirect()
         sentFPS = Int((Double(sentThisSecond) / span).rounded())
         takenFPS = Int((Double(delivered.take()) / span).rounded())
         sentThisSecond = 0
@@ -559,6 +584,9 @@ final class PlayerModel: ObservableObject {
         if !gate.allowsVideo || videoStalled || !playing { publish() }
 
         logger.notice("STATS sent=\(self.sentFPS, privacy: .public) taken=\(self.takenFPS, privacy: .public) target=\(self.fps, privacy: .public) video=\(self.gate.allowsVideo, privacy: .public) stalled=\(self.videoStalled, privacy: .public) playing=\(playing, privacy: .public) t=\(self.elapsed, format: .fixed(precision: 1), privacy: .public) size=\(Int(self.player.currentItem?.presentationSize.width ?? 0), privacy: .public)x\(Int(self.player.currentItem?.presentationSize.height ?? 0), privacy: .public) push=\(NowPlayingPush.isAvailable, privacy: .public)")
+        let state = ["active", "inactive", "background"][UIApplication.shared.applicationState.rawValue]
+        let route = AVAudioSession.sharedInstance().currentRoute.outputs.map(\.portType.rawValue).joined(separator: "+")
+        CarLog.write("sent=\(sentFPS) taken=\(takenFPS) target=\(fps) video=\(gate.allowsVideo) stalled=\(videoStalled) playing=\(playing) t=\(Int(elapsed)) app=\(state) route=\(route) push=\(NowPlayingPush.isAvailable)")
         #if DEBUG
         if isLive, let item = player.currentItem, let range = item.seekableTimeRanges.last?.timeRangeValue {
             // behind：离直播最新位置还差多少秒
@@ -673,8 +701,12 @@ final class PlayerModel: ObservableObject {
             }
         }
         on(AVAudioSession.routeChangeNotification) { model, note in
+            CarLog.write("route change: reason \(note.userInfo?[AVAudioSessionRouteChangeReasonKey] ?? "?")")
             guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
                   AVAudioSession.RouteChangeReason(rawValue: raw) == .oldDeviceUnavailable else { return }
+            // 插上 CarPlay 时车上的蓝牙会断开，也会走到这里：声音已经转到 CarPlay，不算离开车
+            guard !AVAudioSession.sharedInstance().currentRoute.outputs.contains(where: { $0.portType == .carAudio }) else { return }
+            CarLog.write("device gone: paused, picture revoked")
             // CarPlay / 耳机断开：暂停，并回到“仅声音”
             model.resumeAfterInterruption = false
             model.gate.revoke()
