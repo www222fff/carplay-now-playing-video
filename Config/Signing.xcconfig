@@ -1,0 +1,2 @@
+// 你自己的签名团队写在 Local.xcconfig（不提交），内容一行：DEVELOPMENT_TEAM = 你的团队ID
+#include? "Local.xcconfig"
